@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  PACKAGE: Ad-Astra-win-x64.zip
+  ASSET: Ad-Astra.exe
 
 jobs:
   build:
@@ -26,11 +26,11 @@ jobs:
           dotnet-version: '10.0.x'
       - name: Publish Windows x64 executable
         run: dotnet publish .\AdAstra.csproj -c Release
-      - name: Package executable and license
-        run: Compress-Archive -LiteralPath 'dist\Ad Astra.exe', 'LICENSE' -DestinationPath $env:PACKAGE
+      - name: Set the release filename
+        run: Move-Item -LiteralPath 'dist\Ad Astra.exe' -Destination $env:ASSET
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: ${{ env.PACKAGE }}
+          path: ${{ env.ASSET }}
           archive: false
           if-no-files-found: error
 
@@ -43,14 +43,14 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ env.PACKAGE }}
+          name: ${{ env.ASSET }}
           skip-decompress: true
-      - name: Publish the same ZIP on GitHub Releases
+      - name: Publish the executable on GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: build-${{ github.run_number }}.${{ github.run_attempt }}
         run: |
-          gh release create "$TAG" "$PACKAGE" \
+          gh release create "$TAG" "$ASSET" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Ad Astra · Windows x64 · Build ${GITHUB_RUN_NUMBER}" \
-            --notes "[Windows x64 (ZIP)](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}/${PACKAGE})"
+            --notes "[Windows x64 (EXE)](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}/${ASSET}) · [MIT License](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/LICENSE)"

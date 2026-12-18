@@ -1,6 +1,6 @@
 # Ad Astra
 
-**[Windows x64용 ZIP 다운로드](https://github.com/LuneFleurs/Ad-Astra/releases/latest/download/Ad-Astra-win-x64.zip)** · [빌드 기록](https://github.com/LuneFleurs/Ad-Astra/actions/workflows/build.yml)
+**[Windows x64용 EXE 다운로드](https://github.com/LuneFleurs/Ad-Astra/releases/latest/download/Ad-Astra.exe)** · [빌드 기록](https://github.com/LuneFleurs/Ad-Astra/actions/workflows/build.yml)
 
 Ad Astra는 **Windows용 카카오톡**(Qt 버전)과 함께 쓰는 트레이 앱입니다.
 
@@ -11,7 +11,7 @@ Ad Astra는 **Windows용 카카오톡**(Qt 버전)과 함께 쓰는 트레이 �
 
 ## 시작하기
 
-`Ad Astra.exe`를 실행하세요.
+`Ad-Astra.exe`를 실행하세요.
 
 > .NET 설치 안내가 나타나면 [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/ko-kr/download/dotnet/10.0)을 설치하세요.
 
@@ -33,9 +33,9 @@ Ad Astra는 **Windows용 카카오톡**(Qt 버전)과 함께 쓰는 트레이 �
 
 ## 실행 파일 이동과 삭제
 
-- **이동:** 자동 실행을 켜 둔 채 Ad Astra를 종료한 뒤 `Ad Astra.exe`를 이름 그대로 옮기세요.  
+- **이동:** 자동 실행을 켜 둔 채 Ad Astra를 종료한 뒤 `Ad-Astra.exe`를 이름 그대로 옮기세요.  
   새 폴더에서 한 번 실행하면 자동 실행 경로가 바뀝니다.
-- **삭제:** 자동 실행을 끄고 **종료 및 복원**을 선택한 뒤 `Ad Astra.exe`를 삭제하세요.
+- **삭제:** 자동 실행을 끄고 **종료 및 복원**을 선택한 뒤 `Ad-Astra.exe`를 삭제하세요.
 
 실행 파일을 삭제해도 채팅방 위치와 복원 설정은 아래 레지스트리 키에 남습니다.
 
