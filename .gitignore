@@ -1,0 +1,15 @@
+# .NET build and publish output
+/bin/
+/obj/
+/dist/
+
+# Local IDE and tool state
+/.vs/
+*.user
+*.suo
+/.github/modernize/.runtime/
+/_workspace/
+
+# Windows Explorer
+Thumbs.db
+Desktop.ini
