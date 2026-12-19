@@ -53,8 +53,8 @@ internal sealed class SettingsWindow : Form
     private readonly Label detail = new() { AutoSize = true, ForeColor = Color.FromArgb(82, 87, 95) };
     private readonly NotifyIcon tray;
     private readonly ContextMenuStrip menu = new();
-    private readonly System.Windows.Forms.Timer timer = new() { Interval = 1000 };
-    private KakaoWindow? target;
+    private readonly RegisteredWaitHandle settingsWait;
+    private readonly KakaoWatcher kakao;
     private LayoutState? state;
     private bool queued, exiting;
 
@@ -96,14 +96,12 @@ internal sealed class SettingsWindow : Form
 
         // The hidden startup instance also needs an HWND for queued layout events.
         _ = Handle;
+        var ui = SynchronizationContext.Current!;
+        settingsWait = ThreadPool.RegisterWaitForSingleObject(openSettings,
+            (_, _) => ui.Post(_ => OpenSettings(), null), null, Timeout.Infinite, executeOnlyOnce: false);
+        kakao = new KakaoWatcher(QueueRefresh);
         ChangeStartup(null);
         RefreshLayout();
-        timer.Tick += (_, _) =>
-        {
-            if (openSettings.WaitOne(0)) OpenSettings();
-            RefreshLayout(); // Also discovers a later KakaoTalk launch or replacement WebView.
-        };
-        timer.Start();
     }
 
     private static Button MakeButton(string text, int x, int width, Color color) => new()
@@ -117,7 +115,7 @@ internal sealed class SettingsWindow : Form
         try
         {
             chats.Enabled = restoreChat.Checked;
-            chats.Watch(target?.MainHandle ?? 0);
+            chats.Watch(kakao.MainHandle);
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or SecurityException or IOException)
         {
@@ -152,7 +150,9 @@ internal sealed class SettingsWindow : Form
 
     private void OpenSettings()
     {
+        if (exiting) return;
         ChangeStartup(null);
+        if (state == LayoutState.Unavailable) RefreshLayout();
         Show();
         // A launcher using STARTF_USESHOWWINDOW with SW_HIDE overrides the first ShowWindow.
         if (!Native.IsWindowVisible(Handle)) Native.SetVisible(Handle, true);
@@ -161,7 +161,7 @@ internal sealed class SettingsWindow : Form
 
     private void QueueRefresh()
     {
-        if (queued || exiting || state == LayoutState.Unavailable) return;
+        if (queued || exiting) return;
         queued = true;
         BeginInvoke(() =>
         {
@@ -173,14 +173,8 @@ internal sealed class SettingsWindow : Form
     private void RefreshLayout()
     {
         if (exiting) return;
-        if (target is not null && !target.Exists)
-        {
-            target.Dispose();
-            target = null;
-        }
-        target ??= KakaoWindow.Find(QueueRefresh);
-        chats.Watch(target?.MainHandle ?? 0);
-        var next = target?.Update() ?? LayoutState.Waiting;
+        var next = kakao.Refresh();
+        chats.Watch(kakao.MainHandle);
         if (state == next) return;
         state = next;
         (status.Text, detail.Text) = next switch
@@ -214,9 +208,9 @@ internal sealed class SettingsWindow : Form
         if (disposing && !IsDisposed)
         {
             exiting = true;
-            timer.Dispose();
+            settingsWait.Unregister(null);
             chats.Dispose();
-            target?.Dispose();
+            kakao.Dispose();
             tray.Dispose();
             menu.Dispose();
         }

@@ -10,29 +10,22 @@ internal enum LayoutState { Waiting, Filled, Cropped, Unavailable }
 internal sealed class KakaoWindow : IDisposable
 {
     private const string UiHost = "KakaoTalkUI";
-    private readonly nint main, banner, hook;
+    private readonly nint main, banner;
     private readonly uint processId;
-    private readonly WinEventProc onEvent;
     private Size clip;
     private int extension;
-    private bool hidden, normalSizeAdjusted;
+    private bool restoreBanner, normalSizeAdjusted;
 
-    private KakaoWindow(nint main, nint banner, uint pid, uint thread, Action invalidate)
+    private KakaoWindow(nint main, nint banner, uint pid)
     {
         this.main = main;
         this.banner = banner;
         processId = pid;
-        onEvent = (_, type, hwnd, objectId, childId, _, _) =>
-        {
-            if (objectId == 0 && childId == 0 && (hwnd == main || hwnd == banner) &&
-                type is EVENT_OBJECT_SHOW or EVENT_OBJECT_HIDE or EVENT_OBJECT_LOCATIONCHANGE or EVENT_OBJECT_DESTROY)
-                invalidate();
-        };
-        // Out-of-context events: callbacks run here, not inside KakaoTalk.
-        hook = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE, 0, onEvent, pid, thread, 0);
     }
 
     internal nint MainHandle => main;
+    internal uint ProcessId => processId;
+    internal bool Owns(nint hwnd) => hwnd == main || hwnd == banner;
 
     internal static bool IsKakaoTalk(uint pid)
     {
@@ -47,7 +40,7 @@ internal sealed class KakaoWindow : IDisposable
         }
     }
 
-    internal static KakaoWindow? Find(Action invalidate)
+    internal static KakaoWindow? Find()
     {
         nint banner = 0;
         while ((banner = FindWindowEx(0, banner, null, UiHost)) != 0)
@@ -68,17 +61,15 @@ internal sealed class KakaoWindow : IDisposable
             nint host = FindWindowEx(banner, 0, qt, null);
             if (host == 0 || FindWindowEx(host, 0, "Chrome_WidgetWin_0", null) == 0) continue;
 
-            // A previous instance may have been killed while the native clip was still active.
+            var target = new KakaoWindow(main, banner, pid);
+            // Adopt an existing clip without enlarging the window a second time.
             var visible = new Size(frame.Width, frame.Height - ad.Height);
-            bool recover = MatchesClip(main, visible);
-            if (!IsWindowVisible(banner) && !recover) continue;
-            var target = new KakaoWindow(main, banner, pid, thread, invalidate);
-            if (recover)
+            if (MatchesClip(main, visible))
             {
                 target.clip = visible;
                 target.normalSizeAdjusted = !IsZoomed(main);
                 target.extension = target.normalSizeAdjusted ? ad.Height : 0;
-                target.hidden = true;
+                target.restoreBanner = true;
             }
             return target;
         }
@@ -115,12 +106,11 @@ internal sealed class KakaoWindow : IDisposable
         if (IsWindowVisible(banner))
         {
             if (!SetVisible(banner, false)) return LayoutState.Unavailable;
-            hidden = true;
+            restoreBanner = true;
         }
-        if (!hidden) return LayoutState.Waiting;
 
-        // Qt reserves a fixed footer in the main QML surface. Hiding the owned WebView
-        // alone leaves it blank. Grow the real list once and clip only the reserved strip.
+        // At login Qt can reserve the footer before showing the WebView. Reclaim
+        // that space even when there was no visible banner for us to hide.
         bool maximized = IsZoomed(main);
         if (!normalSizeAdjusted && !maximized)
         {
@@ -176,14 +166,9 @@ internal sealed class KakaoWindow : IDisposable
     {
         if (!MainExists) return;
         RestoreSize();
-        if (hidden && Exists && IsWindowVisible(main) && !IsIconic(main)) SetVisible(banner, true);
-        hidden = false;
+        if (restoreBanner && Exists && IsWindowVisible(main) && !IsIconic(main)) SetVisible(banner, true);
+        restoreBanner = false;
     }
 
-    public void Dispose()
-    {
-        if (hook != 0) UnhookWinEvent(hook);
-        Restore();
-        GC.KeepAlive(onEvent);
-    }
+    public void Dispose() => Restore();
 }

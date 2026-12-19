@@ -12,7 +12,6 @@ internal sealed class ChatWindows : IDisposable
 
     private sealed class Room
     {
-        internal readonly long Created = Environment.TickCount64;
         internal long? FirstVisibleAt;
         internal string? Id;
         internal long Due;
@@ -22,7 +21,8 @@ internal sealed class ChatWindows : IDisposable
 
     private readonly ChatHistory history = new();
     private readonly Dictionary<nint, Room> rooms = [];
-    private readonly System.Windows.Forms.Timer settle = new() { Interval = 60 };
+    private readonly System.Windows.Forms.Timer settle = new();
+    private long wakeAt;
     private readonly WinEventProc events;
     private nint main, windowHook, moveHook;
     private uint pid, thread;
@@ -47,16 +47,15 @@ internal sealed class ChatWindows : IDisposable
     internal void Watch(nint knownMain)
     {
         if (!Enabled) return;
-        if (main != 0 && GetWindowThreadProcessId(main, out uint current) == thread && current == pid) return;
+        if (main == knownMain && main != 0 &&
+            GetWindowThreadProcessId(main, out uint current) == thread && current == pid) return;
         if (main != 0) Detach();
+        if (knownMain == 0) return;
 
-        // Chat positioning must also work while the footer is absent or the main window is hidden.
-        nint candidate = knownMain != 0 ? knownMain : FindWindowEx(0, 0, null, "카카오톡");
-        if (candidate == 0) return;
-        thread = GetWindowThreadProcessId(candidate, out pid);
-        if (thread == 0 || (knownMain == 0 && !KakaoWindow.IsKakaoTalk(pid))) return;
-        main = candidate;
-        windowHook = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE, 0, events, pid, thread, 0);
+        thread = GetWindowThreadProcessId(knownMain, out pid);
+        if (thread == 0) return;
+        main = knownMain;
+        windowHook = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_NAMECHANGE, 0, events, pid, thread, 0);
         moveHook = SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, 0, events, pid, thread, 0);
         EnumThreadWindows(thread, (hwnd, _) =>
         {
@@ -91,7 +90,8 @@ internal sealed class ChatWindows : IDisposable
             room.Opening = false;
             Schedule(room, 0);
         }
-        else if (type == EVENT_OBJECT_LOCATIONCHANGE && !room.Moving && room.Id != null)
+        else if (!room.Moving && (type == EVENT_OBJECT_LOCATIONCHANGE ||
+            (type == EVENT_OBJECT_NAMECHANGE && room.Id == null)))
         {
             Schedule(room, 100);
         }
@@ -99,12 +99,15 @@ internal sealed class ChatWindows : IDisposable
 
     private void Track(nint hwnd)
     {
-        if (hwnd == main || rooms.ContainsKey(hwnd) || GetWindow(hwnd, GW_OWNER) != 0 ||
+        if (hwnd == main || GetWindow(hwnd, GW_OWNER) != 0 ||
             (GetWindowLong(hwnd, GWL_STYLE) & WS_CHILD) != 0 ||
             !ClassName(hwnd).EndsWith("QWindowIcon", StringComparison.Ordinal)) return;
 
-        var room = new Room();
-        rooms.Add(hwnd, room);
+        if (!rooms.TryGetValue(hwnd, out var room))
+        {
+            room = new Room();
+            rooms.Add(hwnd, room);
+        }
         Schedule(room, 60);
     }
 
@@ -117,11 +120,8 @@ internal sealed class ChatWindows : IDisposable
         {
             var (ready, id) = await Task.Run(() => RoomId(hwnd));
             if (rooms.GetValueOrDefault(hwnd) != room) return;
-            if (!ready && IsWindowVisible(hwnd) && Environment.TickCount64 - room.Created < OpeningMs)
-            {
-                Schedule(room, 150);
-                return;
-            }
+            // If Qt hasn't published the room yet, wait for a show, title or layout event.
+            if (!ready) return;
             if (id == null)
             {
                 rooms.Remove(hwnd);
@@ -133,6 +133,7 @@ internal sealed class ChatWindows : IDisposable
         finally
         {
             identifying = false;
+            if (rooms.Count > 0) CheckPending();
         }
     }
 
@@ -162,6 +163,15 @@ internal sealed class ChatWindows : IDisposable
     private void Schedule(Room room, int delay)
     {
         room.Due = Environment.TickCount64 + delay;
+        WakeAt(room.Due);
+    }
+
+    // One wake-up for the earliest pending window event, never an idle scan.
+    private void WakeAt(long due)
+    {
+        if (settle.Enabled && wakeAt <= due) return;
+        wakeAt = due;
+        settle.Interval = (int)Math.Max(1, due - Environment.TickCount64);
         settle.Start();
     }
 
@@ -171,10 +181,10 @@ internal sealed class ChatWindows : IDisposable
         long now = Environment.TickCount64;
         foreach (var (hwnd, room) in rooms)
         {
-            if (room.Due == 0) continue;
-            if (room.Due > now || (room.Id == null && identifying))
+            if (room.Due == 0 || (room.Id == null && identifying)) continue;
+            if (room.Due > now)
             {
-                settle.Start();
+                WakeAt(room.Due);
                 continue;
             }
             room.Due = 0;
