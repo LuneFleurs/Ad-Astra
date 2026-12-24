@@ -5,17 +5,29 @@ namespace AdAstra;
 internal sealed class KakaoWatcher : IDisposable
 {
     private readonly WinEventProc onEvent;
-    private nint hook;
+    private nint hook, moveHook;
+    private Rectangle dragOrigin;
+    private bool dragging;
     private uint processId;
     private KakaoWindow? target;
     private bool unavailable;
 
     internal nint MainHandle { get; private set; }
+    internal int MainExtension => target?.Extension ?? 0;
 
     internal KakaoWatcher(Action invalidate)
     {
         onEvent = (source, type, hwnd, objectId, childId, _, _) =>
         {
+            if (source == moveHook && hwnd == MainHandle && target != null)
+            {
+                dragging = type == EVENT_SYSTEM_MOVESIZESTART;
+                if (dragging)
+                    dragOrigin = GetWindowRect(hwnd, out var frame) ? frame.Bounds : default;
+                else if (!dragOrigin.IsEmpty)
+                    invalidate(); // Include the final position committed on mouse-up.
+                return;
+            }
             if (source != hook || hwnd == 0 || objectId != 0 || childId != 0) return;
             if (processId == 0)
             {
@@ -45,6 +57,9 @@ internal sealed class KakaoWatcher : IDisposable
         nint previous = hook;
         hook = SetWinEventHook(EVENT_OBJECT_CREATE, pid == 0 ? EVENT_OBJECT_SHOW : EVENT_OBJECT_PARENTCHANGE,
             0, onEvent, pid, 0, WINEVENT_SKIPOWNPROCESS);
+        if (moveHook != 0) UnhookWinEvent(moveHook);
+        moveHook = pid == 0 ? 0 : SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND,
+            0, onEvent, pid, 0, WINEVENT_SKIPOWNPROCESS);
         processId = pid;
         if (previous != 0) UnhookWinEvent(previous);
     }
@@ -55,6 +70,8 @@ internal sealed class KakaoWatcher : IDisposable
         {
             target?.Dispose();
             target = null;
+            dragOrigin = default;
+            dragging = false;
             if (MainHandle == 0 || GetWindowThreadProcessId(MainHandle, out uint current) == 0 ||
                 current != processId)
             {
@@ -74,7 +91,8 @@ internal sealed class KakaoWatcher : IDisposable
         }
 
         if (target != null) Listen(target.ProcessId);
-        var state = target?.Update() ?? LayoutState.Waiting;
+        var state = target?.Update(dragOrigin) ?? LayoutState.Waiting;
+        if (!dragging) dragOrigin = default;
         unavailable = state == LayoutState.Unavailable;
         return hook != 0 ? state : LayoutState.Unavailable;
     }
@@ -82,6 +100,7 @@ internal sealed class KakaoWatcher : IDisposable
     public void Dispose()
     {
         if (hook != 0) UnhookWinEvent(hook);
+        if (moveHook != 0) UnhookWinEvent(moveHook);
         target?.Dispose();
         GC.KeepAlive(onEvent);
     }

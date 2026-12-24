@@ -115,7 +115,6 @@ internal sealed class SettingsWindow : Form
         try
         {
             chats.Enabled = restoreChat.Checked;
-            chats.Watch(kakao.MainHandle);
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or SecurityException or IOException)
         {
@@ -174,7 +173,7 @@ internal sealed class SettingsWindow : Form
     {
         if (exiting) return;
         var next = kakao.Refresh();
-        chats.Watch(kakao.MainHandle);
+        chats.Watch(kakao.MainHandle, kakao.MainExtension);
         if (state == next) return;
         state = next;
         (status.Text, detail.Text) = next switch

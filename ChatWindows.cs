@@ -8,19 +8,22 @@ namespace AdAstra;
 
 internal sealed class ChatWindows : IDisposable
 {
-    private const int OpeningMs = 1500;
+    private const int OpeningMs = 1500, SettleMs = 400;
+    private const string MainId = "Main", ViewerId = "ImageViewer";
 
-    private sealed class Room
+    private sealed class TrackedWindow
     {
         internal long? FirstVisibleAt;
         internal string? Id;
         internal long Due;
         internal bool Opening = true;
         internal bool Moving, MovedByUser;
+        internal Size LastSize;
     }
 
     private readonly ChatHistory history = new();
-    private readonly Dictionary<nint, Room> rooms = [];
+    private readonly Dictionary<nint, TrackedWindow> windows = [];
+    private int mainExtension;
     private readonly System.Windows.Forms.Timer settle = new();
     private long wakeAt;
     private readonly WinEventProc events;
@@ -40,13 +43,23 @@ internal sealed class ChatWindows : IDisposable
         set
         {
             history.SetEnabled(value);
-            if (!value) Detach();
+            if (!value) return;
+            // Recheck already-open chats when position recovery is turned back on.
+            foreach (var window in windows.Values)
+            {
+                if (window.Id is null or MainId or ViewerId || window.Moving) continue;
+                window.FirstVisibleAt = null;
+                window.Opening = true;
+                window.MovedByUser = false;
+                Schedule(window, 0);
+            }
         }
     }
 
-    internal void Watch(nint knownMain)
+    internal void Watch(nint knownMain, int extension)
     {
-        if (!Enabled) return;
+        // Size memory is independent of the optional corner-position correction.
+        mainExtension = extension;
         if (main == knownMain && main != 0 &&
             GetWindowThreadProcessId(main, out uint current) == thread && current == pid) return;
         if (main != 0) Detach();
@@ -66,7 +79,7 @@ internal sealed class ChatWindows : IDisposable
 
     private void OnEvent(nint hook, uint type, nint hwnd, int objectId, int childId, uint tid, uint time)
     {
-        if (objectId != 0 || childId != 0 || hwnd == 0 || hwnd == main || tid != thread) return;
+        if (objectId != 0 || childId != 0 || hwnd == 0 || tid != thread) return;
         if (type == EVENT_OBJECT_SHOW)
         {
             Track(hwnd);
@@ -74,70 +87,70 @@ internal sealed class ChatWindows : IDisposable
         }
         if (type is EVENT_OBJECT_HIDE or EVENT_OBJECT_DESTROY)
         {
-            rooms.Remove(hwnd);
+            windows.Remove(hwnd);
             return;
         }
-        if (!rooms.TryGetValue(hwnd, out var room)) return;
+        if (!windows.TryGetValue(hwnd, out var window)) return;
         if (type == EVENT_SYSTEM_MOVESIZESTART)
         {
-            room.Moving = true;
-            room.Opening = false; // A deliberate drag wins, even during the initial Qt layout.
+            window.Moving = true;
+            window.Opening = false; // A deliberate drag wins, even during the initial Qt layout.
         }
         else if (type == EVENT_SYSTEM_MOVESIZEEND)
         {
-            room.Moving = false;
-            room.MovedByUser = true;
-            room.Opening = false;
-            Schedule(room, 0);
+            window.Moving = false;
+            window.MovedByUser = true;
+            window.Opening = false;
+            Schedule(window, 0);
         }
-        else if (!room.Moving && (type == EVENT_OBJECT_LOCATIONCHANGE ||
-            (type == EVENT_OBJECT_NAMECHANGE && room.Id == null)))
+        else if (!window.Moving && (type == EVENT_OBJECT_LOCATIONCHANGE ||
+            (type == EVENT_OBJECT_NAMECHANGE && window.Id == null)))
         {
-            Schedule(room, 100);
+            Schedule(window, 100);
         }
     }
 
     private void Track(nint hwnd)
     {
-        if (hwnd == main || GetWindow(hwnd, GW_OWNER) != 0 ||
+        if (GetWindow(hwnd, GW_OWNER) != 0 ||
             (GetWindowLong(hwnd, GWL_STYLE) & WS_CHILD) != 0 ||
             !ClassName(hwnd).EndsWith("QWindowIcon", StringComparison.Ordinal)) return;
 
-        if (!rooms.TryGetValue(hwnd, out var room))
+        if (!windows.TryGetValue(hwnd, out var window))
         {
-            room = new Room();
-            rooms.Add(hwnd, room);
+            window = new TrackedWindow();
+            windows.Add(hwnd, window);
         }
-        Schedule(room, 60);
+        Schedule(window, 60);
     }
 
-    private async void Identify(nint hwnd, Room room)
+    private async void Identify(nint hwnd, TrackedWindow window)
     {
         // Serialize requests to Qt's accessibility provider, off the tray thread.
         // A hide/show can reuse the same HWND while the request is outstanding.
         identifying = true;
         try
         {
-            var (ready, id) = await Task.Run(() => RoomId(hwnd));
-            if (rooms.GetValueOrDefault(hwnd) != room) return;
-            // If Qt hasn't published the room yet, wait for a show, title or layout event.
+            var (ready, id) = await Task.Run(() => WindowId(hwnd));
+            if (windows.GetValueOrDefault(hwnd) != window) return;
+            // If Qt hasn't published the window yet, wait for a show, title or layout event.
             if (!ready) return;
-            if (id == null)
+            if (id == null || (id == MainId) != (hwnd == main))
             {
-                rooms.Remove(hwnd);
+                windows.Remove(hwnd);
                 return;
             }
-            room.Id = id;
-            Observe(hwnd, room);
+            window.Id = id;
+            Observe(hwnd, window);
         }
         finally
         {
             identifying = false;
-            if (rooms.Count > 0) CheckPending();
+            if (windows.Count > 0) CheckPending();
         }
     }
 
-    private static (bool Ready, string? Id) RoomId(nint hwnd)
+    private static (bool Ready, string? Id) WindowId(nint hwnd)
     {
         try
         {
@@ -148,6 +161,8 @@ internal sealed class ChatWindows : IDisposable
             if (name.Length == 0 || name.EndsWith("QWindowIcon", StringComparison.Ordinal)) return (false, null);
             int suffix = name.IndexOf("_QML", StringComparison.Ordinal);
             var type = name.AsSpan(0, suffix < 0 ? name.Length : suffix);
+            if (type.SequenceEqual("MainWindow")) return (true, MainId);
+            if (type.SequenceEqual("ChatMediaCollectionView")) return (true, ViewerId);
             if (!type.EndsWith("ChatWindow", StringComparison.Ordinal) &&
                 !type.EndsWith("ChatRoomWindow", StringComparison.Ordinal)) return (true, null);
             string title = root.Name;
@@ -160,10 +175,10 @@ internal sealed class ChatWindows : IDisposable
         }
     }
 
-    private void Schedule(Room room, int delay)
+    private void Schedule(TrackedWindow window, int delay)
     {
-        room.Due = Environment.TickCount64 + delay;
-        WakeAt(room.Due);
+        window.Due = Environment.TickCount64 + delay;
+        WakeAt(window.Due);
     }
 
     // One wake-up for the earliest pending window event, never an idle scan.
@@ -179,54 +194,79 @@ internal sealed class ChatWindows : IDisposable
     {
         settle.Stop();
         long now = Environment.TickCount64;
-        foreach (var (hwnd, room) in rooms)
+        foreach (var (hwnd, window) in windows)
         {
-            if (room.Due == 0 || (room.Id == null && identifying)) continue;
-            if (room.Due > now)
+            if (window.Due == 0 || (window.Id == null && identifying)) continue;
+            if (window.Due > now)
             {
-                WakeAt(room.Due);
+                WakeAt(window.Due);
                 continue;
             }
-            room.Due = 0;
-            if (room.Id == null) Identify(hwnd, room);
-            else Observe(hwnd, room);
+            window.Due = 0;
+            if (window.Id == null) Identify(hwnd, window);
+            else Observe(hwnd, window);
         }
     }
 
-    private void Observe(nint hwnd, Room room)
+    private void Observe(nint hwnd, TrackedWindow window)
     {
-        if (room.Moving || !IsWindowVisible(hwnd) || IsIconic(hwnd) || IsZoomed(hwnd) ||
+        if (window.Moving || !IsWindowVisible(hwnd) || IsIconic(hwnd) || IsZoomed(hwnd) ||
             GetWindowThreadProcessId(hwnd, out uint current) != thread || current != pid ||
-            !GetWindowRect(hwnd, out var rect) || rect.Width <= 0 || rect.Height <= 0) return;
+            !GetBounds(hwnd, out var rect, out var client) || client.Width <= 0 || client.Height <= 0) return;
 
-        var frame = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+        string id = window.Id!;
+        int dpi = (int)GetDpiForWindow(hwnd);
+        if (dpi == 0) return;
+        var frame = rect.Bounds;
         var screen = Screen.FromRectangle(frame);
-        int border = (int)GetDpiForWindow(hwnd) * 12 / 96;
-        bool corner = ChatPlacement.AtCorner(frame.Location, screen.Bounds, screen.WorkingArea, border);
-        // Already-open chats may wait for other UIA queries or be minimized at login.
-        // Start the correction window only once we have a usable position.
+        var work = screen.WorkingArea;
         long now = Environment.TickCount64;
-        room.FirstVisibleAt ??= now;
-        long age = now - room.FirstVisibleAt.Value;
-        if (corner && !room.MovedByUser)
+        bool first = !window.FirstVisibleAt.HasValue;
+        window.FirstVisibleAt ??= now;
+        long age = now - window.FirstVisibleAt.Value;
+        bool settling = window.Opening && age < SettleMs;
+        if (settling) Schedule(window, (int)(SettleMs - age));
+
+        // Persist the normal frame, never the extra height used to hide the banner.
+        int extra = hwnd == main ? mainExtension : 0;
+        var size = new Size(frame.Width, frame.Height - extra);
+        if (size.Height <= 0) return;
+        if (window.Opening && window.LastSize.IsEmpty && (first || !settling) &&
+            history.FindSize(id, dpi) is Size saved)
         {
-            if (!room.Opening || age > OpeningMs) return;
-            var saved = Fit(history.Find(room.Id!), frame.Size, border) ?? Fit(history.LastNormal, frame.Size, border);
-            if (!saved.HasValue && GetWindowRect(main, out var owner))
-                saved = ChatPlacement.NextToMain(Rectangle.FromLTRB(owner.Left, owner.Top, owner.Right, owner.Bottom),
-                    frame.Size, Screen.FromHandle(main).WorkingArea);
-            if (saved is Point position && position != frame.Location) Move(hwnd, position);
+            // Apply once on show and once after Qt has finished its initial layout.
+            if (saved != size)
+            {
+                var fitted = ChatPlacement.FitSize(frame, client.Bounds, saved, work, extra);
+                if (fitted != frame && Place(hwnd, fitted) && GetWindowRect(hwnd, out rect))
+                {
+                    frame = rect.Bounds;
+                    size = new Size(frame.Width, frame.Height - extra);
+                }
+            }
+            if (!settling) window.LastSize = size;
+        }
+        if (!settling && size != window.LastSize && frame.IntersectsWith(work))
+        {
+            history.RememberSize(id, size, dpi);
+            window.LastSize = size;
+        }
+
+        if (!Enabled || id is MainId or ViewerId) return;
+        int border = dpi * 12 / 96;
+        bool corner = ChatPlacement.AtCorner(frame.Location, screen.Bounds, work, border);
+        if (corner && !window.MovedByUser)
+        {
+            if (!window.Opening || age > OpeningMs) return;
+            var savedPosition = Fit(history.Find(id), frame.Size, border) ?? Fit(history.LastNormal, frame.Size, border);
+            if (!savedPosition.HasValue && GetWindowRect(main, out var owner))
+                savedPosition = ChatPlacement.NextToMain(owner.Bounds, frame.Size, Screen.FromHandle(main).WorkingArea);
+            if (savedPosition is Point position && position != frame.Location) Move(hwnd, position);
             return;
         }
 
-        // Don't overwrite a good position with a transient startup rectangle.
-        if (room.Opening && age < 400)
-        {
-            Schedule(room, (int)(400 - age));
-            return;
-        }
-        if (frame.IntersectsWith(screen.WorkingArea)) history.Remember(room.Id!, frame.Location, corner);
-        room.MovedByUser = false;
+        if (!settling && frame.IntersectsWith(work)) history.Remember(id, frame.Location, corner);
+        window.MovedByUser = false;
     }
 
     private static Point? Fit(Point? saved, Size size, int border)
@@ -243,7 +283,7 @@ internal sealed class ChatWindows : IDisposable
         windowHook = moveHook = main = 0;
         thread = 0;
         settle.Stop();
-        rooms.Clear();
+        windows.Clear();
     }
 
     public void Dispose()

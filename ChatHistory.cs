@@ -8,7 +8,7 @@ internal sealed class ChatHistory
 {
     private const string Path = $@"HKEY_CURRENT_USER\Software\{Program.AppName}\ChatPositions";
     private const string Latest = "LastNormal";
-    private readonly Dictionary<string, Point> positions = [];
+    private readonly Dictionary<string, Point> values = [];
     private bool writable = true;
 
     internal bool Enabled { get; private set; }
@@ -28,9 +28,9 @@ internal sealed class ChatHistory
 
     internal Point? Find(string id)
     {
-        if (positions.TryGetValue(id, out var point)) return point;
+        if (values.TryGetValue(id, out var point)) return point;
         if (Read(id) is not long coordinates) return null;
-        return positions[id] = new Point((int)(coordinates >> 32), (int)coordinates);
+        return values[id] = new Point((int)(coordinates >> 32), (int)coordinates);
     }
 
     internal void Remember(string id, Point point, bool intentionalCorner)
@@ -38,6 +38,17 @@ internal sealed class ChatHistory
         Save(id, point);
         if (!intentionalCorner) Save(Latest, point);
     }
+
+    // Keep sizes separate from the existing position keys. Store logical
+    // dimensions so a window reopened on another monitor keeps its scale.
+    internal Size? FindSize(string id, int dpi)
+    {
+        if (Find("Size." + id) is not { X: > 0, Y: > 0 } size) return null;
+        return new Size((size.X * dpi + 48) / 96, (size.Y * dpi + 48) / 96);
+    }
+
+    internal void RememberSize(string id, Size size, int dpi) =>
+        Save("Size." + id, new Point((size.Width * 96 + dpi / 2) / dpi, (size.Height * 96 + dpi / 2) / dpi));
 
     private object? Read(string name)
     {
@@ -51,7 +62,7 @@ internal sealed class ChatHistory
     private void Save(string name, Point point)
     {
         if (Find(name) == point) return;
-        positions[name] = point;
+        values[name] = point;
         if (!writable) return;
         try
         {

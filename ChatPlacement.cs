@@ -20,6 +20,18 @@ internal static class ChatPlacement
             Math.Min(saved.Y, Math.Max(work.Top, allowed.Bottom - size.Height)));
     }
 
+    internal static Rectangle FitSize(Rectangle frame, Rectangle client, Size saved, Rectangle work, int extra)
+    {
+        // Fit the visible client area, not the invisible resize margins or hidden footer.
+        int left = client.Left - frame.Left, right = frame.Right - client.Right;
+        int bottom = frame.Bottom - client.Bottom;
+        int width = Math.Min(saved.Width, work.Width + left + right);
+        int height = Math.Min(saved.Height, work.Height + bottom);
+        int x = Math.Clamp(frame.Left, work.Left - left, work.Right + right - width);
+        int y = Math.Clamp(frame.Top, work.Top, work.Bottom + bottom - height);
+        return new Rectangle(x, y, width, height + extra);
+    }
+
     internal static Point NextToMain(Rectangle main, Size size, Rectangle work)
     {
         int x = main.Right;
